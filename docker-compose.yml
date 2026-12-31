@@ -1,0 +1,66 @@
+services:
+  openproxy:
+    build: .
+    image: psiphon-proxy:local
+    command: ["python3", "/app/scripts/openproxy_proxy.py"]
+    restart: unless-stopped
+    environment:
+      UPSTREAMS_FILE: /state/upstreams.txt
+      LISTEN_PORT: "1081"
+    volumes:
+      - proxy_state:/state
+    networks:
+      - tunnel
+
+  refresh:
+    build: .
+    image: psiphon-proxy:local
+    command: ["python3", "/app/scripts/refresh_proxies.py"]
+    restart: unless-stopped
+    environment:
+      UPSTREAMS_FILE: /state/upstreams.txt
+      REFRESH_INTERVAL: ${REFRESH_INTERVAL:-900}
+    volumes:
+      - proxy_state:/state
+    networks:
+      - tunnel
+
+  psiphon:
+    build: .
+    image: psiphon-proxy:local
+    command: ["python3", "/app/scripts/psiphon_entrypoint.py"]
+    restart: unless-stopped
+    environment:
+      EGRESS_REGION: ${EGRESS_REGION:-FI}
+      UPSTREAM_PROXY_URL: socks5://openproxy:1081
+      PSIPHON_SOCKS_PORT: "1083"
+      PSIPHON_DATA_DIR: /data
+    volumes:
+      - psiphon_data:/data
+    depends_on:
+      - openproxy
+    networks:
+      - tunnel
+
+  proxy:
+    build: .
+    image: psiphon-proxy:local
+    command: ["python3", "/app/scripts/socks_map.py"]
+    restart: unless-stopped
+    environment:
+      UPSTREAM_HOST: psiphon
+      UPSTREAM_PORT: "1083"
+      LISTEN_PORT: "1081"
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${SOCKS_PORT:-1081}:1081"
+    depends_on:
+      - psiphon
+    networks:
+      - tunnel
+
+volumes:
+  proxy_state:
+  psiphon_data:
+
+networks:
+  tunnel:
