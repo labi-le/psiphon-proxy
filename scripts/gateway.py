@@ -15,7 +15,7 @@ PSIPHON_BINARY = os.environ.get("PSIPHON_BINARY", "/usr/local/bin/psiphon-tunnel
 CONFIG_TEMPLATE = os.environ.get("PSIPHON_CONFIG_TEMPLATE", "/app/config/psiphon.config.json")
 DATA_ROOT = os.environ.get("PSIPHON_DATA_DIR", "/data")
 START_TIMEOUT = float(os.environ.get("REGION_START_TIMEOUT", "30"))
-MAX_REGIONS = int(os.environ.get("MAX_REGIONS", "8"))
+MAX_REGIONS = max(1, int(os.environ.get("MAX_REGIONS", "4")))
 EDGE_IP = os.environ.get("MASQUE_EDGE_IP", "162.159.198.2")
 KNOWN_HOSTS = {
     "consumer-masque.cloudflareclient.com": EDGE_IP,
@@ -116,8 +116,83 @@ class RegionManager:
         self.lock = threading.Lock()
         self.regions = {}
         self.ports = set()
+        self.available_regions = self.load_available_regions()
         with open(CONFIG_TEMPLATE) as f:
             self.template = json.load(f)
+
+    def cache_path(self):
+        return os.path.join(DATA_ROOT, "available_regions.json")
+
+    def load_available_regions(self):
+        regions = []
+        try:
+            with open(self.cache_path()) as f:
+                regions = json.load(f)
+        except Exception:
+            pass
+        if not regions:
+            regions_dir = os.path.join(DATA_ROOT, "regions")
+            try:
+                for key in sorted(os.listdir(regions_dir)):
+                    path = os.path.join(regions_dir, key, "psiphon.log")
+                    try:
+                        with open(path, errors="replace") as f:
+                            for line in f:
+                                if '"AvailableEgressRegions"' not in line:
+                                    continue
+                                try:
+                                    notice = json.loads(line)
+                                except Exception:
+                                    continue
+                                found = (notice.get("data") or {}).get("regions") or []
+                                if found:
+                                    regions = found
+                    except OSError:
+                        continue
+            except OSError:
+                pass
+        if regions:
+            log(f"available egress regions: {','.join(sorted(set(regions)))}")
+        return set(regions)
+
+    def remember_available_regions(self, regions):
+        value = set(regions)
+        with self.lock:
+            if value == self.available_regions:
+                return False
+            self.available_regions = value
+        tmp = self.cache_path() + ".tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump(sorted(value), f)
+                f.write("\n")
+            os.replace(tmp, self.cache_path())
+        except OSError as exc:
+            log(f"failed to persist available regions: {exc}")
+        return True
+
+    def check_region_available(self, region):
+        if not region:
+            return
+        with self.lock:
+            available = set(self.available_regions)
+        if available and region not in available:
+            raise RuntimeError(
+                f"region {region} is not in the Psiphon remote list "
+                f"(available: {','.join(sorted(available))})"
+            )
+
+    def stop_region(self, key):
+        with self.lock:
+            inst = self.regions.pop(key, None)
+            if inst is None:
+                return
+            inst.ready.clear()
+        log(f"stopping Psiphon region={inst.region or 'default'} key={key}")
+        try:
+            inst.proc.terminate()
+        except OSError:
+            pass
 
     def region_dir(self, key):
         path = os.path.join(DATA_ROOT, "regions", key)
@@ -156,14 +231,24 @@ class RegionManager:
         with self.lock:
             inst = self.regions.get(key)
             if inst is not None and inst.proc.poll() is None:
+                inst.last_used = time.monotonic()
                 return inst
             if inst is not None:
                 self.regions.pop(key, None)
-                self.ports.discard(inst.port)
                 inst.ready.clear()
             alive = [i for i in self.regions.values() if i.proc.poll() is None]
             if len(alive) >= MAX_REGIONS:
-                raise RuntimeError(f"max regions ({MAX_REGIONS}) reached")
+                victim = min(alive, key=lambda i: (i.last_used, i.key))
+                self.regions.pop(victim.key, None)
+                victim.ready.clear()
+                log(
+                    f"evicting least recently used region={victim.region or 'default'} "
+                    f"key={victim.key} (limit={MAX_REGIONS})"
+                )
+                try:
+                    victim.proc.terminate()
+                except OSError:
+                    pass
             port = self.allocate_port()
             cfg_path, data_dir = self.write_config(region, key, port)
             log_path = os.path.join(data_dir, "psiphon.log")
@@ -205,6 +290,10 @@ class RegionManager:
                             log(f"[{inst.key}] tunnel down")
                     elif nt == "ConnectedServerRegion":
                         log(f"[{inst.key}] connected server region={data.get('serverRegion')}")
+                    elif nt == "AvailableEgressRegions":
+                        regions = data.get("regions") or []
+                        if regions and self.remember_available_regions(regions):
+                            log(f"[{inst.key}] available egress regions: {','.join(sorted(regions))}")
                     elif nt in ("Error", "Alert"):
                         log(f"[{inst.key}] {nt}: {data.get('message') or data}")
                     elif nt == "Warning":
@@ -226,18 +315,25 @@ class RegionManager:
     def connect(self, region, host, port):
         deadline = time.monotonic() + START_TIMEOUT
         last_error = None
+        key = region or "default"
         while True:
+            try:
+                self.check_region_available(region)
+            except Exception:
+                self.stop_region(key)
+                raise
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                with self.lock:
+                    current = self.regions.get(key)
+                if current is not None and not current.ready.is_set():
+                    self.stop_region(key)
                 raise RuntimeError(f"region {region or 'default'} not ready: {last_error}")
             inst = self.get_or_start(region)
             if not inst.ready.wait(timeout=min(0.5, remaining)):
                 if inst.proc.poll() is not None:
                     last_error = f"psiphon exited rc={inst.proc.returncode}"
-                    with self.lock:
-                        if self.regions.get(inst.key) is inst:
-                            self.regions.pop(inst.key, None)
-                        self.ports.discard(inst.port)
+                    self.stop_region(inst.key)
                     continue
                 continue
             try:

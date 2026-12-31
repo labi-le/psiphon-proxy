@@ -36,7 +36,7 @@ curl --proxy socks5h://FI@<proxy-host>:1081 https://www.cloudflare.com/cdn-cgi/t
 curl --proxy socks5h://LT@<proxy-host>:1081 https://www.cloudflare.com/cdn-cgi/trace
 ```
 
-The username must be a two-letter region code (`^[A-Z]{2}$`). Invalid usernames are rejected during SOCKS5 authentication. A region that has no servers in the current Psiphon remote list (for example `EE` and `LV` at the time of writing) stays unavailable and the CONNECT fails after `REGION_START_TIMEOUT`.
+The username must be a two-letter region code (`^[A-Z]{2}$`). Invalid usernames are rejected during SOCKS5 authentication. A region that has no servers in the current Psiphon remote list (for example `EE` and `LV` at the time of writing) is rejected immediately once the gateway has cached `AvailableEgressRegions` (or after `REGION_START_TIMEOUT` if the list was not known yet). When starting a new region would exceed `MAX_REGIONS`, the least recently used region process is terminated and evicted.
 
 In a `murmur` MASQUE outbound config, point the helper at the published SOCKS5 port with the region in the username:
 
@@ -88,7 +88,7 @@ You should see TLS 1.3 `Server hello` and `Request CERT`, then `certificate requ
 | `SOCKS_PORT` | `1081` | Host port for the published SOCKS5 listener. |
 | `EGRESS_REGION` | `FI` | Default Psiphon egress region when the SOCKS URL has no region username. Empty starts an unrestricted process for the default path. |
 | `REGION_START_TIMEOUT` | `30` | Seconds a CONNECT waits for a newly started region tunnel. |
-| `MAX_REGIONS` | `8` | Maximum number of lazy-started region processes kept running. |
+| `MAX_REGIONS` | `4` | Maximum number of lazy-started region processes kept running; starting another evicts the least recently used region process. |
 | `REFRESH_INTERVAL` | `900` | Seconds between open-proxy pool refreshes. |
 | `REFRESH_WORKERS` | `24` | Concurrency for proxy validation. |
 | `CONNECT_TIMEOUT` | `1.5` | Per-upstream connect timeout in seconds for `openproxy`. |

@@ -59,7 +59,7 @@ services:
       PSIPHON_DATA_DIR: /data
       PSIPHON_CONFIG_TEMPLATE: /app/config/psiphon.config.json
       REGION_START_TIMEOUT: ${REGION_START_TIMEOUT:-30}
-      MAX_REGIONS: ${MAX_REGIONS:-8}
+      MAX_REGIONS: ${MAX_REGIONS:-4}
       MASQUE_EDGE_IP: ${MASQUE_EDGE_IP:-162.159.198.2}
     volumes:
       - psiphon_data:/data
