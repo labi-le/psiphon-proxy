@@ -1,60 +1,75 @@
 services:
-  openproxy:
-    build: .
-    image: psiphon-proxy:local
-    command: ["python3", "/app/scripts/openproxy_proxy.py"]
-    restart: unless-stopped
-    environment:
-      UPSTREAMS_FILE: /state/upstreams.txt
-      LISTEN_PORT: "1081"
-    volumes:
-      - proxy_state:/state
-    networks:
-      - tunnel
-
   refresh:
-    build: .
+    build:
+      context: .
+      args:
+        PSIPHON_VERSION: ${PSIPHON_VERSION:-v2.0.44}
     image: psiphon-proxy:local
     command: ["python3", "/app/scripts/refresh_proxies.py"]
     restart: unless-stopped
     environment:
       UPSTREAMS_FILE: /state/upstreams.txt
       REFRESH_INTERVAL: ${REFRESH_INTERVAL:-900}
+      REFRESH_WORKERS: ${REFRESH_WORKERS:-24}
+      MASQUE_EDGE_IP: ${MASQUE_EDGE_IP:-162.159.198.2}
     volumes:
       - proxy_state:/state
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /state/upstreams.txt"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 150s
     networks:
       - tunnel
 
-  psiphon:
-    build: .
+  openproxy:
+    build:
+      context: .
+      args:
+        PSIPHON_VERSION: ${PSIPHON_VERSION:-v2.0.44}
     image: psiphon-proxy:local
-    command: ["python3", "/app/scripts/psiphon_entrypoint.py"]
+    command: ["python3", "/app/scripts/openproxy_proxy.py"]
     restart: unless-stopped
     environment:
-      EGRESS_REGION: ${EGRESS_REGION:-FI}
-      UPSTREAM_PROXY_URL: socks5://openproxy:1081
-      PSIPHON_SOCKS_PORT: "1083"
-      PSIPHON_DATA_DIR: /data
+      UPSTREAMS_FILE: /state/upstreams.txt
+      LISTEN_PORT: "1081"
+      CONNECT_TIMEOUT: ${CONNECT_TIMEOUT:-1.5}
+      MAX_ATTEMPTS: ${MAX_ATTEMPTS:-12}
+      MASQUE_EDGE_IP: ${MASQUE_EDGE_IP:-162.159.198.2}
     volumes:
-      - psiphon_data:/data
+      - proxy_state:/state
     depends_on:
-      - openproxy
+      refresh:
+        condition: service_healthy
     networks:
       - tunnel
 
   proxy:
-    build: .
+    build:
+      context: .
+      args:
+        PSIPHON_VERSION: ${PSIPHON_VERSION:-v2.0.44}
     image: psiphon-proxy:local
-    command: ["python3", "/app/scripts/socks_map.py"]
+    command: ["python3", "/app/scripts/gateway.py"]
     restart: unless-stopped
     environment:
-      UPSTREAM_HOST: psiphon
-      UPSTREAM_PORT: "1083"
-      LISTEN_PORT: "1081"
+      EGRESS_REGION: ${EGRESS_REGION:-FI}
+      UPSTREAM_PROXY_URL: socks5://openproxy:1081
+      PSIPHON_DATA_DIR: /data
+      PSIPHON_CONFIG_TEMPLATE: /app/config/psiphon.config.json
+      REGION_START_TIMEOUT: ${REGION_START_TIMEOUT:-30}
+      MAX_REGIONS: ${MAX_REGIONS:-8}
+      MASQUE_EDGE_IP: ${MASQUE_EDGE_IP:-162.159.198.2}
+    volumes:
+      - psiphon_data:/data
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${SOCKS_PORT:-1081}:1081"
     depends_on:
-      - psiphon
+      openproxy:
+        condition: service_started
+      refresh:
+        condition: service_healthy
     networks:
       - tunnel
 
